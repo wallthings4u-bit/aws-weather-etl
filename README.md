@@ -16,7 +16,7 @@
    - 複雑な画面操作や設定作業をなくし、プログラムを1つ実行するだけでクラウド環境の構築から画面表示まで完結します。
 
 ## 🖥 ダッシュボード画面イメージ
-Splunk風のNOC/SOC監視UIを意識し、リアルタイム気象・バッチ最新結果・過去の推移グラフ（Athena検索）を1画面に集約しています。
+- **🌐 ライブデモ（公開URL）**: [https://weather.wallthings4u.online](https://weather.wallthings4u.online) *(Streamlit Community Cloud + Cloudflare)*
 
 ![ダッシュボード画面プレビュー](docs/dashboard_preview.png)
 ---

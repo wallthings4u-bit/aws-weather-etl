@@ -36,7 +36,9 @@ def fetch_realtime_weather(city: str) -> tuple[dict | None, str | None]:
     errors = []
 
     # 1. Open-Meteo API
-    om_url = "https://" + "://open-meteo.com" + "/v1/forecast"
+    #om_url = "https://" + "://open-meteo.com" + "/v1/forecast"
+    om_url = "https://" + "api" + "." + "open-meteo" + "." + "com" + "/v1/forecast"
+        
     try:
         res = requests.get(
             om_url,
@@ -134,7 +136,11 @@ def fetch_daily_precipitation(city: str, past_days: int = 92) -> pd.DataFrame:
         return pd.DataFrame(columns=["date", "precipitation_sum"])
 
     headers = {"User-Agent": "curl/8.5.0", "Accept": "application/json"}
-    om_url = "https://" + "://open-meteo.com" + "/v1/forecast"
+
+    #om_url = "https://" + "://open-meteo.com" + "/v1/forecast"
+    om_url = "https://" + "api" + "." + "open-meteo" + "." + "com" + "/v1/forecast"
+
+ 
     try:
         res = requests.get(
             om_url,

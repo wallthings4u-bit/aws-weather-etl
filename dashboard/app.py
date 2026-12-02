@@ -22,9 +22,15 @@ def main():
     with st.sidebar:
         st.markdown("### 🎛️ 監視ターゲット設定")
         if st.button("🔄 最新データを再取得", use_container_width=True):
-            st.cache_data.clear()
-            st.rerun()
-
+            now_ts = datetime.now().timestamp()
+            last_refresh = st.session_state.get("last_manual_refresh", 0.0)
+            if now_ts - last_refresh >= 60:
+                st.session_state["last_manual_refresh"] = now_ts
+                st.cache_data.clear()
+                st.rerun()
+            else:
+                wait_sec = int(60 - (now_ts - last_refresh))
+                st.warning(f"最新情報取得中………あと {wait_sec} 秒お待ちください。")
     try:
         with st.spinner("Athenaから蓄積データを取得中..."):
             df = load_weather_data()

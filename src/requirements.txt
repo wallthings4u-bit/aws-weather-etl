@@ -1,4 +1,8 @@
+# 外部の気象APIへHTTPリクエストを送るライブラリ
 requests==2.32.3
+# PythonからS3などのAWSサービスを操作するSDK
 boto3==1.35.0
+# 取得した気象データを表形式(DataFrame)で加工・検証するライブラ
 pandas==2.2.3
+# 表データを圧縮効率の高いParquet形式へ変換するライブラリ
 pyarrow==18.0.0

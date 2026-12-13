@@ -26,7 +26,7 @@
 flowchart LR
     EB[Amazon EventBridge Scheduler<br/>毎日 23:00 JST] -->|定期トリガー| Lambda[AWS Lambda<br/>Python 3.12 / Container Image]
     ECR[Amazon ECR<br/>Docker Image] -.->|イメージ取得| Lambda
-    API[(Open-Meteo API<br/>6都市の気象データ)] -->|Extract| Lambda
+    API[(Open-Meteo API<br/>7都市の気象データ)] -->|Extract| Lambda
     Lambda -->|Transform & Load<br/>Parquet / Snappy圧縮| S3[(Amazon S3 Data Lake<br/>year=YYYY/month=MM/day=DD)]
     S3 -->|Lifecycle 90日経過| Glacier[(S3 Glacier IR)]
     Glue[AWS Glue Data Catalog<br/>Partition Projection] -.->|スキーマ・パーティション定義| S3
@@ -115,8 +115,10 @@ aws-weather-etl/
 │   ├── iam.tf                     # Lambda最小権限IAMロール・ポリシー
 │   ├── lambda.tf                  # Lambda関数・CloudWatch Logs設定
 │   ├── eventbridge.tf             # EventBridge Scheduler設定
-│   ├── athena.tf                  # Glue Data Catalog・Athena Workgroup設定
-│   ├── monitoring.tf              # CloudWatch Alarm・SNS 障害メール通知設定
+│   ├── glue.tf                    # カタログ定義
+│   ├── athena.tf                  # 検索ワークグループ
+│   ├── sns.tf                     # メール通知先
+│   ├── cloudwatch.tf              # エラー監視
 │   ├── github_actions.tf          # GitHub OIDC プロバイダ・最小権限デプロイ用IAMロール設定
 │   └── outputs.tf                 # 出力値定義
 └── dashboard/

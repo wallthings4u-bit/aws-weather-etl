@@ -8,10 +8,12 @@ import streamlit as st
 
 from config import WEATHER_CODE_MAP, get_city_info, normalize_city_to_kanji
 
+# 環境変数からAthenaの接続先データベースとワークグループを取得する
 DATABASE = os.getenv("ATHENA_DATABASE", "aws_weather_etl_db")
 WORKGROUP = os.getenv("ATHENA_WORKGROUP", "aws-weather-etl-workgroup")
 
 
+# 一部クラウド環境でのIPv6名前解決遅延・失敗を避けるためIPv4に固定する
 def _allowed_gai_family():
     return socket.AF_INET
 
@@ -19,15 +21,16 @@ def _allowed_gai_family():
 urllib3_cn.allowed_gai_family = _allowed_gai_family
 
 
+# APIレスポンスが配列で返った場合のみ先頭要素を取り出す補助関数
 def _first_item(val):
     if isinstance(val, list) and len(val) > 0:
         return val.pop(0)
     return val
 
 
+# Open-Meteo -> 気象庁アメダス -> wttr.in の順で現在時刻の気象を取得する（5分間キャッシュ）
 @st.cache_data(ttl=300)
 def fetch_realtime_weather(city: str) -> tuple[dict | None, str | None]:
-    """Open-Meteo -> 気象庁アメダス -> wttr.in の順でリアルタイム気象を取得"""
     info = get_city_info(city)
     if not info:
         return None, f"都市 '{city}' の座標マスタが見つかりません"
@@ -35,10 +38,8 @@ def fetch_realtime_weather(city: str) -> tuple[dict | None, str | None]:
     headers = {"User-Agent": "curl/8.5.0", "Accept": "application/json"}
     errors = []
 
-    # 1. Open-Meteo API
-    #om_url = "https://" + "://open-meteo.com" + "/v1/forecast"
+    # 1. Open-Meteo API（第一候補：WMO全28コードの辞書で日本語＋絵文字へ変換）
     om_url = "https://" + "api" + "." + "open-meteo" + "." + "com" + "/v1/forecast"
-        
     try:
         res = requests.get(
             om_url,
@@ -67,7 +68,7 @@ def fetch_realtime_weather(city: str) -> tuple[dict | None, str | None]:
     except Exception as e:
         errors.append(f"Open-Meteo({type(e).__name__})")
 
-    # 2. 気象庁 アメダス最新観測値（URL分割結合でリンク改変を完全防止）
+    # 2. 気象庁 アメダス最新観測値（第一フォールバック：風速はm/sからkm/hへ換算）
     jma_host = "https://" + "www.jma.go.jp"
     try:
         amedas_id = info["amedas"]
@@ -100,7 +101,7 @@ def fetch_realtime_weather(city: str) -> tuple[dict | None, str | None]:
     except Exception as e:
         errors.append(f"JMA({e})")
 
-    # 3. wttr.in JSON API（最終バックアップ）
+    # 3. wttr.in JSON API（最終バックアップ：keywords末尾の英語都市名を使う）
     wttr_host = "https://" + "wttr.in"
     try:
         en_city = list(info["keywords"]).pop()
@@ -128,19 +129,15 @@ def fetch_realtime_weather(city: str) -> tuple[dict | None, str | None]:
     return None, " / ".join(errors)
 
 
+# 2軸グラフの右軸（降水量棒グラフ）用に過去分の日次降水量を取得する（10分間キャッシュ）
 @st.cache_data(ttl=600)
 def fetch_daily_precipitation(city: str, past_days: int = 92) -> pd.DataFrame:
-    """2軸グラフの右軸（降水量棒グラフ）用に日次降水量を取得する"""
     info = get_city_info(city)
     if not info:
         return pd.DataFrame(columns=["date", "precipitation_sum"])
 
     headers = {"User-Agent": "curl/8.5.0", "Accept": "application/json"}
-
-    #om_url = "https://" + "://open-meteo.com" + "/v1/forecast"
     om_url = "https://" + "api" + "." + "open-meteo" + "." + "com" + "/v1/forecast"
-
- 
     try:
         res = requests.get(
             om_url,
@@ -168,9 +165,9 @@ def fetch_daily_precipitation(city: str, past_days: int = 92) -> pd.DataFrame:
     return pd.DataFrame(columns=["date", "precipitation_sum"])
 
 
+# Athenaから蓄積済みの日次気象データを取得する（同一日付・都市は最新のfetched_atを採用）
 @st.cache_data(ttl=600)
 def load_weather_data() -> pd.DataFrame:
-    """Athenaから蓄積済みの日次気象データを取得する（10分間キャッシュ）"""
     query = """
     WITH ranked_data AS (
         SELECT

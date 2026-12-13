@@ -2,24 +2,30 @@ import pandas as pd
 
 # 都市マスター定義（漢字表記・検索キーワード・緯度経度・気象庁アメダスID）
 CITIES = [
-    {"kanji": "札幌", "keywords": ["札幌", "sapporo"],   "lat": 43.0618, "lon": 141.3545, "amedas": "14163"},
-    {"kanji": "東京", "keywords": ["東京", "tokyo"],     "lat": 35.6762, "lon": 139.6503, "amedas": "44132"},
-    {"kanji": "大阪", "keywords": ["大阪", "osaka"],     "lat": 34.6937, "lon": 135.5023, "amedas": "62078"},
-    {"kanji": "松山", "keywords": ["松山", "matsuyama"], "lat": 33.8392, "lon": 132.7657, "amedas": "73166"},
-    {"kanji": "福岡", "keywords": ["福岡", "fukuoka"],   "lat": 33.5902, "lon": 130.4017, "amedas": "82182"},
-    {"kanji": "那覇", "keywords": ["那覇", "naha"],      "lat": 26.2124, "lon": 127.6809, "amedas": "91197"},
+    {"kanji": "札幌", "keywords": ["札幌", "sapporo"],     "lat": 43.0618, "lon": 141.3545, "amedas": "14163"},
+    {"kanji": "仙台", "keywords": ["仙台", "sendai"],      "lat": 38.2682, "lon": 140.8694, "amedas": "34392"},
+    {"kanji": "東京", "keywords": ["東京", "tokyo"],       "lat": 35.6762, "lon": 139.6503, "amedas": "44132"},
+    {"kanji": "大阪", "keywords": ["大阪", "osaka"],       "lat": 34.6937, "lon": 135.5023, "amedas": "62078"},
+    {"kanji": "松山", "keywords": ["松山", "matsuyama"],   "lat": 33.8392, "lon": 132.7657, "amedas": "73166"},
+    {"kanji": "福岡", "keywords": ["福岡", "fukuoka"],     "lat": 33.5902, "lon": 130.4017, "amedas": "82182"},
+    {"kanji": "那覇", "keywords": ["那覇", "naha"],        "lat": 26.2124, "lon": 127.6809, "amedas": "91197"},
 ]
 
+# Open-MeteoのWMO天気コード（全28種類）を日本語表記と絵文字へ変換する辞書
 WEATHER_CODE_MAP = {
     0: "快晴 ☀️", 1: "晴れ 🌤️", 2: "一部曇り ⛅", 3: "曇り ☁️",
     45: "霧 🌫️", 48: "着氷性の霧 🌫️",
     51: "弱い霧雨 🌦️", 53: "霧雨 🌦️", 55: "強い霧雨 🌧️",
+    56: "弱い着氷性の霧雨 🌧️", 57: "強い着氷性の霧雨 🌧️",
     61: "弱い雨 ☔", 63: "雨 ☔", 65: "強い雨 ⛈️",
-    71: "弱い雪 ❄️", 73: "雪 ❄️", 75: "大雪 ❄️",
+    66: "弱い着氷性の雨 🌧️", 67: "強い着氷性の雨 🌧️",
+    71: "弱い雪 ❄️", 73: "雪 ❄️", 75: "強い雪 ❄️", 77: "雪粒 🌨️",
     80: "にわか雨 🌦️", 81: "強いにわか雨 🌧️", 82: "激しいにわか雨 ⛈️",
-    95: "雷雨 ⚡", 96: "ひょうを伴う雷雨 ⛈️", 99: "激しい雷雨 ⛈️",
+    85: "にわか雪 🌨️", 86: "強いにわか雪 ❄️",
+    95: "雷雨 ⚡", 96: "ひょうを伴う雷雨 ⛈️", 99: "強いひょうを伴う雷雨 ⛈️",
 }
 
+# NOC/SOC風のダーク基調UIを適用するカスタムCSS
 NOC_CSS = """
 <style>
 .stApp { background-color: #0b0f17; color: #e2e8f0; font-family: 'Segoe UI', 'Meiryo', sans-serif; }
@@ -41,6 +47,7 @@ NOC_CSS = """
 </style>
 """
 
+# 都市名（英語・漢字混在）からCITIES内の該当レコードを返す
 def get_city_info(city_name: str) -> dict | None:
     lower_name = str(city_name).lower()
     for c in CITIES:
@@ -48,11 +55,14 @@ def get_city_info(city_name: str) -> dict | None:
             return c
     return None
 
+# 都市名を画面表示用の漢字表記へ揃える（未登録時は元の文字列を返す）
 def normalize_city_to_kanji(city_name: str) -> str:
     info = get_city_info(city_name)
     return info["kanji"] if info else str(city_name)
 
+# 天気コード（優先）または天気文字列から絵文字付きの表示文言を組み立てる
 def format_weather_with_emoji(weather_text: str, weather_code=None) -> str:
+    # 過去データのweather_descが「その他」でも、weather_codeがあれば正しい表記へ引き直す
     if pd.notna(weather_code):
         try:
             code_int = int(weather_code)
@@ -64,9 +74,11 @@ def format_weather_with_emoji(weather_text: str, weather_code=None) -> str:
     if not weather_text or pd.isna(weather_text):
         return "❓ 不明"
     w = str(weather_text).strip()
-    if any(e in w for e in ["☀️", "🌤️", "⛅", "☁️", "🌧️", "⛈️", "❄️", "🌫️", "🌦️", "☔", "⚡"]):
+    # すでに絵文字が含まれている場合は二重付与を避けてそのまま返す
+    if any(e in w for e in ["☀️", "🌤️", "⛅", "☁️", "🌧️", "⛈️", "❄️", "🌫️", "🌦️", "☔", "⚡", "🌨️"]):
         return w
 
+    # コードが無いフォールバックAPI応答向け：文字列キーワードから絵文字を選ぶ
     if "雷" in w:
         return f"⛈️ {w}"
     elif "雪" in w or "吹雪" in w:

@@ -4,184 +4,176 @@ import pandas as pd
 import streamlit as st
 
 from charts import render_dual_axis_chart, render_japan_map
+from components import render_noc_card
 from config import CITIES, NOC_CSS, format_weather_with_emoji
 from data_loader import fetch_daily_precipitation, fetch_realtime_weather, load_weather_data
 
+# 画面全体の基本設定（横幅いっぱい・サイドバーを開いた状態で開始）
 st.set_page_config(
-    page_title="主要都市の現在の天気 & 過去の気象履歴",
+    page_title="都市別の現在天気と過去推移",
     page_icon="🌤️",
     layout="wide",
     initial_sidebar_state="expanded",
 )
+# ダーク基調のスタイルシートを差し込む
 st.markdown(NOC_CSS, unsafe_allow_html=True)
 
 
-def main():
-    st.title("🌤️ 主要都市の現在の天気 & 過去の気象履歴")
-
+# サイドバーの更新ボタン（60秒以内の連打を制限）と稼働ステータスを描画する
+def _draw_sidebar_controls(records: pd.DataFrame, selectable_cities: list[str]) -> None:
     with st.sidebar:
-        st.markdown("### 🎛️ 監視ターゲット設定")
-        if st.button("🔄 最新データを再取得", use_container_width=True):
-            now_ts = datetime.now().timestamp()
-            last_refresh = st.session_state.get("last_manual_refresh", 0.0)
-            if now_ts - last_refresh >= 60:
-                st.session_state["last_manual_refresh"] = now_ts
+        st.markdown("### 監視メニュー")
+        if st.button("最新情報を再取得", use_container_width=True):
+            now_epoch = datetime.now().timestamp()
+            prev_epoch = st.session_state.get("last_manual_refresh", 0.0)
+            if now_epoch - prev_epoch >= 60:
+                st.session_state["last_manual_refresh"] = now_epoch
                 st.cache_data.clear()
                 st.rerun()
+            remain = int(60 - (now_epoch - prev_epoch))
+            st.warning(f"再取得まであと {remain} 秒待ってください。")
+
+        newest_raw = records["fetched_at"].dropna().max()
+        st.markdown("---")
+        if pd.notna(newest_raw):
+            parsed = pd.to_datetime(newest_raw)
+            jst_zone = ZoneInfo("Asia/Tokyo")
+            newest_jst = parsed.tz_localize("UTC").tz_convert(jst_zone) if parsed.tzinfo is None else parsed.tz_convert(jst_zone)
+            elapsed_hours = (datetime.now(jst_zone) - newest_jst).total_seconds() / 3600
+            stamp = newest_jst.strftime("%Y-%m-%d %H:%M JST")
+            if elapsed_hours <= 26:
+                st.success(f"日次バッチ正常\n\n最終実行: `{stamp}`\n\n対象: {len(selectable_cities)} 都市")
             else:
-                wait_sec = int(60 - (now_ts - last_refresh))
-                st.warning(f"最新情報取得中………あと {wait_sec} 秒お待ちください。")
+                st.warning(f"更新が遅れている可能性\n\n最終実行: `{stamp}`")
+
+
+# 画面の入り口関数（読込 -> 都市選択 -> 地図とカード -> グラフと表の順に描画）
+def main() -> None:
+    st.title("都市別の現在天気と過去推移")
+
     try:
-        with st.spinner("Athenaから蓄積データを取得中..."):
-            df = load_weather_data()
-    except Exception as e:
-        st.error(f"Athenaへのクエリ実行に失敗しました: {e}")
+        with st.spinner("蓄積データを読み込み中..."):
+            all_rows = load_weather_data()
+    except Exception as exc:
+        st.error(f"データ取得に失敗しました: {exc}")
         return
 
-    if df.empty:
-        st.warning("表示できる蓄積データがありません。")
+    if all_rows.empty:
+        st.warning("表示できる履歴がまだありません。")
         return
 
-    available_kanji = set(df["city_kanji"].unique().tolist())
-    city_options = [c["kanji"] for c in CITIES if c["kanji"] in available_kanji] or sorted(list(available_kanji))
+    # 蓄積済みの都市だけをマスタ順で候補に並べる（仙台は初回バッチ実行後に自動追加）
+    stored_names = set(all_rows["city_kanji"].unique().tolist())
+    selectable = [entry["kanji"] for entry in CITIES if entry["kanji"] in stored_names] or sorted(stored_names)
 
+    # 地図クリック直後の再描画で、セレクトボックス生成前に選択値を差し替える
     if "pending_city" in st.session_state:
         st.session_state["selected_city"] = st.session_state.pop("pending_city")
+    if st.session_state.get("selected_city") not in selectable:
+        st.session_state["selected_city"] = "東京" if "東京" in selectable else selectable[0]
 
-    if "selected_city" not in st.session_state or st.session_state["selected_city"] not in city_options:
-        st.session_state["selected_city"] = "東京" if "東京" in city_options else next(iter(city_options))
+    target_city = st.sidebar.selectbox("表示する都市", selectable, key="selected_city")
+    _draw_sidebar_controls(all_rows, selectable)
 
-    selected_city = st.sidebar.selectbox("都市を選択（地図クリックでも切替可）", city_options, key="selected_city")
+    # 選択都市の履歴に日次降水量を日付で結合し、現在値も別ルートで取得する
+    target_df = all_rows[all_rows["city_kanji"] == target_city].sort_values("date").reset_index(drop=True)
+    rain_df = fetch_daily_precipitation(target_city)
+    target_df = pd.merge(target_df, rain_df, on="date", how="left") if not rain_df.empty else target_df.assign(precipitation_sum=0.0)
+    current_obs, fetch_err = fetch_realtime_weather(target_city)
+    fallback_clock = datetime.now(ZoneInfo("Asia/Tokyo")).strftime("%Y-%m-%d %H:%M")
 
-    latest_fetched_raw = df["fetched_at"].dropna().max()
-    with st.sidebar:
-        st.markdown("---")
-        if pd.notna(latest_fetched_raw):
-            latest_dt = pd.to_datetime(latest_fetched_raw)
-            latest_jst = latest_dt.tz_localize("UTC").tz_convert("Asia/Tokyo") if latest_dt.tzinfo is None else latest_dt.tz_convert("Asia/Tokyo")
-            hours_diff = (datetime.now(ZoneInfo("Asia/Tokyo")) - latest_jst).total_seconds() / 3600
-            formatted_time = latest_jst.strftime("%Y-%m-%d %H:%M JST")
-            if hours_diff <= 26:
-                st.success(f"✅ **日次ETL正常稼働中**\n\n最終取得: `{formatted_time}`\n\n同期都市数: {len(city_options)} 都市")
-            else:
-                st.warning(f"⚠️ **バッチ更新遅延の可能性**\n\n最終取得: `{formatted_time}`")
-
-    city_df = df[df["city_kanji"] == selected_city].sort_values("date").reset_index(drop=True)
-    precip_df = fetch_daily_precipitation(selected_city)
-    city_df = pd.merge(city_df, precip_df, on="date", how="left") if not precip_df.empty else city_df.assign(precipitation_sum=0.0)
-
-    realtime, err_msg = fetch_realtime_weather(selected_city)
-    now_jst = datetime.now(ZoneInfo("Asia/Tokyo")).strftime("%Y-%m-%d %H:%M")
-
-    # -----------------------------------------------------
-    # 1. 上段：監視拠点マップ（クリック連動） ＋ リアルタイム気象（2×2均等カード）
-    # -----------------------------------------------------
-    col_map, col_rt = st.columns([1.05, 1.95], gap="large")
-    with col_map:
-        st.markdown('<div class="noc-section-header">🗾 監視拠点マップ（都市クリックで切替）</div>', unsafe_allow_html=True)
-        map_event = st.plotly_chart(
-            render_japan_map(selected_city),
+    # 上段：日本地図パネルとリアルタイム2x2カード
+    map_pane, live_pane = st.columns([1.05, 1.95], gap="large")
+    with map_pane:
+        st.markdown('<div class="noc-section-header">拠点マップ（クリックで切替）</div>', unsafe_allow_html=True)
+        picked = st.plotly_chart(
+            render_japan_map(target_city),
             use_container_width=True,
-            key=f"japan_map_{selected_city}",
+            key=f"japan_map_{target_city}",
             on_select="rerun",
             selection_mode="points",
             config={"displayModeBar": False},
         )
-        if map_event and map_event.selection and map_event.selection.points:
-            first_point = next(iter(map_event.selection.points), {})
-            clicked_city = first_point.get("customdata")
-            if clicked_city in city_options and clicked_city != selected_city:
-                st.session_state["pending_city"] = clicked_city
+        if picked and picked.selection and picked.selection.points:
+            chosen = picked.selection.points[0].get("customdata")
+            if chosen in selectable and chosen != target_city:
+                st.session_state["pending_city"] = chosen
                 st.rerun()
 
-    with col_rt:
-        if realtime:
-            obs_time = realtime["time"].split("T")[-1] if "T" in realtime["time"] else now_jst
+    with live_pane:
+        if current_obs:
+            clock_label = current_obs["time"].split("T")[-1] if "T" in current_obs["time"] else fallback_clock
             st.markdown(
-                f'<div class="noc-section-header"><span class="status-dot"></span> リアルタイム気象（{selected_city} / {obs_time} 時点）</div>',
+                f'<div class="noc-section-header"><span class="status-dot"></span> 現在の気象（{target_city} / {clock_label}）</div>',
                 unsafe_allow_html=True,
             )
-            weather_disp = format_weather_with_emoji(realtime["weather_desc"])
-            precip_val = float(realtime.get("precipitation") or 0.0)
-            humidity_val = realtime.get("humidity")
-            humidity_str = f"{int(humidity_val)} %" if pd.notna(humidity_val) else "-"
-            is_rain = precip_val > 0 or any(k in weather_disp for k in ["雨", "雷", "☔", "🌧️", "⛈️", "🌦️"])
-            weather_cls = "noc-card noc-card-alert" if is_rain else "noc-card"
-            precip_cls = "noc-card noc-card-alert" if precip_val > 0 else "noc-card"
+            sky_label = format_weather_with_emoji(current_obs["weather_desc"])
+            rain_mm = float(current_obs.get("precipitation") or 0.0)
+            hum_raw = current_obs.get("humidity")
+            hum_label = f"{int(hum_raw)} %" if pd.notna(hum_raw) else "-"
+            wet_alert = rain_mm > 0 or any(mark in sky_label for mark in ["雨", "雷", "☔", "🌧️", "⛈️", "🌦️"])
 
-            row1_c1, row1_c2 = st.columns(2, gap="medium")
-            with row1_c1:
-                st.markdown(
-                    f'<div class="{weather_cls}" style="min-height:118px;"><div class="noc-label">現在の天気</div>'
-                    f'<div class="noc-weather-value">{weather_disp}</div>'
-                    f'<div class="noc-sub-value">API即時取得</div></div>',
-                    unsafe_allow_html=True,
-                )
-            with row1_c2:
-                st.markdown(
-                    f'<div class="noc-card" style="min-height:118px;"><div class="noc-label">現在の気温</div>'
-                    f'<div class="noc-metric-value">{realtime["temp"]:.1f} ℃</div>'
-                    f'<div class="noc-sub-value">風速: {realtime["wind_speed"]:.1f} km/h</div></div>',
-                    unsafe_allow_html=True,
-                )
+            top_left, top_right = st.columns(2, gap="medium")
+            with top_left:
+                render_noc_card("天気", sky_label, sub_text="即時取得", value_class="noc-weather-value", alert=wet_alert)
+            with top_right:
+                render_noc_card("気温", f'{current_obs["temp"]:.1f} ℃', sub_text=f'風速 {current_obs["wind_speed"]:.1f} km/h')
 
-            row2_c1, row2_c2 = st.columns(2, gap="medium")
-            with row2_c1:
-                st.markdown(
-                    f'<div class="noc-card" style="min-height:118px;"><div class="noc-label">湿度</div>'
-                    f'<div class="noc-metric-value">{humidity_str}</div>'
-                    f'<div class="noc-sub-value">相対湿度</div></div>',
-                    unsafe_allow_html=True,
-                )
-            with row2_c2:
-                precip_color = "#ff4d6d" if precip_val > 0 else "#00f0ff"
-                precip_note = "☔ 降水観測中" if precip_val > 0 else "降水なし"
-                st.markdown(
-                    f'<div class="{precip_cls}" style="min-height:118px;"><div class="noc-label">降水量</div>'
-                    f'<div class="noc-metric-value" style="color:{precip_color};">{precip_val:.1f} mm</div>'
-                    f'<div class="noc-sub-value">{precip_note}</div></div>',
-                    unsafe_allow_html=True,
+            bot_left, bot_right = st.columns(2, gap="medium")
+            with bot_left:
+                render_noc_card("湿度", hum_label, sub_text="相対湿度")
+            with bot_right:
+                render_noc_card(
+                    "降水量",
+                    f"{rain_mm:.1f} mm",
+                    sub_text="降水あり" if rain_mm > 0 else "降水なし",
+                    value_color="#ff4d6d" if rain_mm > 0 else "#00f0ff",
+                    alert=rain_mm > 0,
                 )
         else:
-            st.warning(f"リアルタイム気象データを取得できませんでした（{err_msg}）")
+            st.warning(f"現在値を取得できませんでした: {fetch_err}")
 
-    # -----------------------------------------------------
-    # 2. 中段：日次バッチ最新データ
-    # -----------------------------------------------------
-    latest = city_df.iloc[-1]
-    st.markdown(f'<div class="noc-section-header">🗄️ 日次バッチ最新データ（{selected_city} / {latest["date"].strftime("%Y-%m-%d")}）</div>', unsafe_allow_html=True)
+    # 中段：直近の日次バッチ結果カード
+    newest_day = target_df.iloc[-1]
+    day_title = newest_day["date"].strftime("%Y-%m-%d")
+    st.markdown(f'<div class="noc-section-header">最新の日次データ（{target_city} / {day_title}）</div>', unsafe_allow_html=True)
 
-    daily_weather_disp = format_weather_with_emoji(latest["weather_desc"], latest.get("weather_code"))
-    sunrise_str = str(latest["sunrise"])[-5:] if pd.notna(latest["sunrise"]) else "-"
-    sunset_str = str(latest["sunset"])[-5:] if pd.notna(latest["sunset"]) else "-"
+    daily_sky = format_weather_with_emoji(newest_day["weather_desc"], newest_day.get("weather_code"))
+    rise_hm = str(newest_day["sunrise"])[-5:] if pd.notna(newest_day["sunrise"]) else "-"
+    set_hm = str(newest_day["sunset"])[-5:] if pd.notna(newest_day["sunset"]) else "-"
 
-    d_col1, d_col2, d_col3, d_col4 = st.columns([1.3, 1.0, 1.0, 1.1], gap="medium")
-    with d_col1:
-        st.markdown(f'<div class="noc-card" style="min-height:105px;"><div class="noc-label">日次天気予報</div><div class="noc-weather-value">{daily_weather_disp}</div></div>', unsafe_allow_html=True)
-    with d_col2:
-        st.markdown(f'<div class="noc-card" style="min-height:105px;"><div class="noc-label">最高気温</div><div class="noc-metric-value" style="color:#ff5e7e;">{latest["temp_max"]:.1f} ℃</div></div>', unsafe_allow_html=True)
-    with d_col3:
-        st.markdown(f'<div class="noc-card" style="min-height:105px;"><div class="noc-label">最低気温</div><div class="noc-metric-value" style="color:#fbbf24;">{latest["temp_min"]:.1f} ℃</div></div>', unsafe_allow_html=True)
-    with d_col4:
-        st.markdown(f'<div class="noc-card" style="min-height:105px;"><div class="noc-label">日の出 / 日の入り</div><div class="noc-metric-value" style="font-size:1.45rem;">{sunrise_str} / {sunset_str}</div></div>', unsafe_allow_html=True)
+    c1, c2, c3, c4 = st.columns([1.3, 1.0, 1.0, 1.1], gap="medium")
+    with c1:
+        render_noc_card("日次天気", daily_sky, value_class="noc-weather-value", min_height=105)
+    with c2:
+        render_noc_card("最高気温", f'{newest_day["temp_max"]:.1f} ℃', value_color="#ff5e7e", min_height=105)
+    with c3:
+        render_noc_card("最低気温", f'{newest_day["temp_min"]:.1f} ℃', value_color="#fbbf24", min_height=105)
+    with c4:
+        render_noc_card("日の出 / 日の入り", f"{rise_hm} / {set_hm}", min_height=105)
 
-    # -----------------------------------------------------
-    # 3. 日次バッチ最新データの下：2軸複合チャート（気温・降水量推移）
-    # -----------------------------------------------------
-    st.plotly_chart(render_dual_axis_chart(city_df, selected_city), use_container_width=True, config={"displayModeBar": False})
+    # 下段：2軸複合グラフと履歴一覧表（weather_codeから天気表記を引き直して過去の「その他」を解消）
+    st.plotly_chart(render_dual_axis_chart(target_df, target_city), use_container_width=True, config={"displayModeBar": False})
+    st.markdown('<div class="noc-section-header">蓄積データ一覧</div>', unsafe_allow_html=True)
 
-    # -----------------------------------------------------
-    # 4. 下段：履歴データ一覧（Athena蓄積）
-    # -----------------------------------------------------
-    st.markdown('<div class="noc-section-header">📋 履歴データ一覧（Athena蓄積）</div>', unsafe_allow_html=True)
-    display_df = city_df.sort_values("date", ascending=False).copy()
-    display_df["date"] = display_df["date"].dt.strftime("%Y-%m-%d")
-    display_df["weather_desc"] = display_df.apply(lambda r: format_weather_with_emoji(r["weather_desc"], r.get("weather_code")), axis=1)
-
-    table_df = display_df[["date", "city_kanji", "weather_desc", "temp_max", "temp_min", "precipitation_sum", "sunrise", "sunset", "fetched_at"]].rename(
-        columns={"date": "日付", "city_kanji": "都市", "weather_desc": "天気予報", "temp_max": "最高気温 (℃)", "temp_min": "最低気温 (℃)", "precipitation_sum": "降水量 (mm)", "sunrise": "日の出", "sunset": "日の入り", "fetched_at": "取得日時"}
+    view_df = target_df.sort_values("date", ascending=False).copy()
+    view_df["date"] = view_df["date"].dt.strftime("%Y-%m-%d")
+    view_df["weather_desc"] = view_df.apply(
+        lambda row: format_weather_with_emoji(row["weather_desc"], row.get("weather_code")),
+        axis=1,
     )
-    st.dataframe(table_df, use_container_width=True, hide_index=True)
+    rename_map = {
+        "date": "日付",
+        "city_kanji": "都市",
+        "weather_desc": "天気",
+        "temp_max": "最高気温 (℃)",
+        "temp_min": "最低気温 (℃)",
+        "precipitation_sum": "降水量 (mm)",
+        "sunrise": "日の出",
+        "sunset": "日の入り",
+        "fetched_at": "取得時刻",
+    }
+    st.dataframe(view_df[list(rename_map.keys())].rename(columns=rename_map), use_container_width=True, hide_index=True)
 
 
 if __name__ == "__main__":

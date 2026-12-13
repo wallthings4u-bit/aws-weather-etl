@@ -2,35 +2,41 @@ name: Keep Weather Streamlit App Alive
 
 on:
   schedule:
-    # 4時間ごとに実行（Publicリポジトリのため完全無料）
+    # UTC基準で4時間ごとに定期実行する（PublicリポジトリのためGitHub Actions枠を消費しない）
     - cron: "0 */4 * * *"
-  workflow_dispatch: # GitHub画面からの手動テスト実行用
+  workflow_dispatch: # GitHubのActions画面から手動で動作確認するときのトリガー
 
 jobs:
   wake-up:
+    # 画面操作（JavaScript実行後のボタン押下）が必要なためPlaywrightを使う
     runs-on: ubuntu-latest
     steps:
+      # 1. ヘッドレスブラウザ操作用のPlaywrightとChromiumを導入する
       - name: Install Playwright
         run: |
           pip install playwright
           playwright install chromium
 
+      # 2. Streamlit Community Cloudの公開URLを開き、スリープ中なら復帰ボタンを押す
       - name: Wake up Streamlit app
         run: |
           python3 - << 'EOF'
           from playwright.sync_api import sync_playwright
           import time
 
+          # 監視・復帰対象のStreamlit公開URL
           URL = "https://wallthings4u-weathr.streamlit.app"
 
           with sync_playwright() as p:
+              # 画面を出さないヘッドレスモードでChromiumを起動する
               browser = p.chromium.launch(headless=True)
               page = browser.new_page()
               print(f"Accessing {URL} ...")
+              # 最大60秒待ってページを開き、描画完了まで10秒待機する
               page.goto(URL, timeout=60000)
               time.sleep(10)
 
-              # スリープ画面のボタンが表示されていたら自動クリックして起こす
+              # スリープ画面の復帰ボタンが表示されていたら自動クリックして20秒待つ
               wake_btn = page.locator("button:has-text('Yes, get this app back up!')")
               if wake_btn.count() > 0:
                   print("App was asleep. Clicking wake-up button...")

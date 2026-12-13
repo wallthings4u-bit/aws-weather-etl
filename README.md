@@ -9,7 +9,7 @@
 ## 🎯 このシステムでできること（3つのポイント）
 
 1. **毎日決まった時間に自動でデータ収集**
-   - 毎日23時に、日本主要6都市（札幌・東京・大阪・松山・福岡・那覇）の気象データを自動で取得して保存します。
+   - 毎日23時に札幌・仙台・東京・大阪・松山・福岡・那覇の7拠点を定期収集します。
 2. **「今この瞬間の天気」と「過去の推移」を1つの画面で確認**
    - Web画面（**主要都市の現在の天気 & 過去の気象履歴**）を開くと、日本地図クリックでの都市切り替えとともに、**「現在の天気・気温・湿度・降水量」**と**「これまでの気温・降水量の2軸推移グラフ」**がひと目でわかります。
 3. **コマンド1つで誰でも構築・起動できる**
@@ -104,7 +104,9 @@ aws-weather-etl/
 ├── src/
 │   ├── Dockerfile                 # public.ecr.aws/lambda/python:3.12 ベース
 │   ├── requirements.txt           # Lambda用Python依存ライブラリ
-│   └── handler.py                 # ETL処理本体（Extract / Transform / Load）
+│   ├── config.py                  # 7都市マスタ・全28コード
+│   ├── storage.py                 # 表整形・圧縮・バケット保存
+│   └── handler.py                 # 定期起動の入り口・取得・検証
 ├── terraform/
 │   ├── main.tf                    # Provider設定
 │   ├── variables.tf               # 変数定義
@@ -118,10 +120,11 @@ aws-weather-etl/
 │   ├── github_actions.tf          # GitHub OIDC プロバイダ・最小権限デプロイ用IAMロール設定
 │   └── outputs.tf                 # 出力値定義
 └── dashboard/
-    ├── app.py                     # メインUI・レイアウト制御（日本地図クリック連動・カード配置）
-    ├── config.py                  # 6都市マスタ・WMO天気コード絵文字変換・NOC風カスタムCSS
-    ├── data_loader.py             # Athenaクエリ・Open-Meteo/気象庁アメダスAPI取得ロジック
-    ├── charts.py                  # Plotly日本地図パネル・気温/降水量2軸複合チャート描画
+    ├── app.py                     # 画面全体の進行
+    ├── config.py                  # 7都市マスタ・絵文字・配色
+    ├── components.py              # 共通カード描画
+    ├── data_loader.py             # 履歴検索・現在値の多段取得
+    ├── charts.py                   # 日本地図・2軸グラフ
     └── requirements.txt           # ダッシュボード用Python依存ライブラリ
 ```
 

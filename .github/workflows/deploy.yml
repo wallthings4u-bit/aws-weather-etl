@@ -1,18 +1,22 @@
 name: Deploy Weather ETL Lambda
 
 on:
+  # mainブランチへプッシュ（マージ）され、対象パスに変更があるときだけ自動実行する
   push:
     branches:
       - main
     paths:
       - 'src/**'
       - '.github/workflows/deploy.yml'
+  # GitHubのActions画面から手動で実行したいときのトリガー
   workflow_dispatch:
 
+# OIDCで一時認証トークンを発行するための最小権限
 permissions:
   id-token: write
   contents: read
 
+# 全ステップで共通参照するリージョン・ECR・Lambda名
 env:
   AWS_REGION: ap-northeast-1
   ECR_REPOSITORY: weather-pipeline-lambda
@@ -24,9 +28,11 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
+      # 1. リポジトリの最新コードをランナーへ取得する
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      # 2. アクセスキーを持たず、GitHub OIDCでデプロイ用IAMロールを引き受ける
       - name: Configure AWS credentials via OIDC
         uses: aws-actions/configure-aws-credentials@v4
         with:
@@ -35,10 +41,12 @@ jobs:
           audience: sts.amazonaws.com
           aws-region: ${{ env.AWS_REGION }}
 
+      # 3. Amazon ECRへログインしてレジストリURLを後続ステップへ渡す
       - name: Login to Amazon ECR
         id: login-ecr
         uses: aws-actions/amazon-ecr-login@v2
 
+      # 4. スモークテスト失敗時に戻せるよう、更新前のイメージURIを控える
       - name: Get current running Lambda image URI (for rollback)
         id: current-image
         run: |
@@ -46,6 +54,7 @@ jobs:
           echo "prev_image_uri=$PREV_URI" >> $GITHUB_OUTPUT
           echo "Saved previous image URI: $PREV_URI"
 
+      # 5. ./src からLambda互換形式(--provenance=false --sbom=false)でビルドし、コミットSHAとlatestの2タグでプッシュする
       - name: Build, tag, and push Docker image to Amazon ECR
         id: build-image
         env:
@@ -57,6 +66,7 @@ jobs:
           docker push $ECR_REGISTRY/$ECR_REPOSITORY:latest
           echo "image_uri=$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG" >> $GITHUB_OUTPUT
 
+      # 6. コミットSHAタグのイメージURIでLambda関数を更新する
       - name: Update AWS Lambda function code
         run: |
           aws lambda update-function-code \
@@ -64,12 +74,14 @@ jobs:
             --image-uri ${{ steps.build-image.outputs.image_uri }} \
             --region ${{ env.AWS_REGION }}
 
+      # 7. 新イメージの反映が終わるまで待機する
       - name: Wait for Lambda update to complete
         run: |
           aws lambda wait function-updated \
             --function-name ${{ env.LAMBDA_FUNCTION_NAME }} \
             --region ${{ env.AWS_REGION }}
 
+      # 8. 更新直後のLambdaを1回テスト実行し、失敗したら手順4で控えた旧イメージへ自動ロールバックする
       - name: Smoke Test (Invoke Lambda) & Auto-Rollback on Failure
         run: |
           echo "Running smoke test on newly deployed Lambda..."
